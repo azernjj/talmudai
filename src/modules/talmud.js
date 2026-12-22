@@ -106,6 +106,17 @@ function locateComment(comment, segments) {
   return -1
 }
 
+function referencedCommentarySegment(comment, segments) {
+  const ref = typeof comment.item === 'object' ? comment.item?.ref : ''
+  const match = /^(Rashi|Tosafot) on (.+) ([1-9]\d*[ab]):([1-9]\d*):([1-9]\d*)$/i.exec(ref || '')
+  if (!match) return -1
+  const author = comment.type === 'rachi' ? 'Rashi' : comment.type === 'tossefot' ? 'Tosafot' : ''
+  if (match[1].toLowerCase() !== author.toLowerCase() ||
+      match[2].toLowerCase() !== String(state.currentData?.title || '').toLowerCase() ||
+      match[3].toLowerCase() !== String(state.currentDaf || '').toLowerCase()) return -1
+  return segments.findIndex(segment => String(segment.id) === match[4])
+}
+
 function commentaryCandidates(comment, texts) {
   const words = commentaryStart(comment.item)
     .split(' ')
@@ -132,8 +143,11 @@ function commentaryCandidates(comment, texts) {
 function contextualCommentaryMatches(comments, segments) {
   const texts = segments.map(s => normalizeCommentHebrew(s.he || ''))
 
-  // Les correspondances V1 restent nos points d'ancrage.
-  const baseline = comments.map(c => locateComment(c, segments))
+  // Les références explicites priment ; les anciens fichiers gardent leur rapprochement textuel.
+  const baseline = comments.map(c => {
+    const referenced = referencedCommentarySegment(c, segments)
+    return referenced >= 0 ? referenced : locateComment(c, segments)
+  })
   const result = [...baseline]
 
   comments.forEach((comment, i) => {
@@ -196,7 +210,7 @@ function commentaryCard(c) {
     ? (fr || 'Traduction française en préparation.')
     : (en || 'English translation in preparation.')
   return `<details class="mefarshemDetails syncedComment">
-    <summary class="mefarshemSummary">📖 ${escapeHtml(c.label)}</summary>
+    <summary class="mefarshemSummary">📖 ${escapeHtml(c.label)}${c.segmentIndex >= 0 ? ` — passage ${c.segmentIndex + 1}` : ''}</summary>
     <div class="mefarshemBody">
       <p class="he" dir="rtl">${escapeHtml(he)}</p>
       <p class="mefarshemTrad">${escapeHtml(cleanText(translation))}</p>
@@ -205,8 +219,9 @@ function commentaryCard(c) {
 }
 
 function currentCommentaryMode() {
+  if (window.matchMedia('(max-width: 800px)').matches) return 'inline'
   const choice = localStorage.getItem('talmudCommentaryMode') || 'auto'
-  if (choice === 'auto') return window.matchMedia('(max-width: 800px)').matches ? 'inline' : 'side'
+  if (choice === 'auto') return 'side'
   return choice
 }
 
@@ -221,12 +236,15 @@ function renderSyncedCommentaries() {
   const selected = Math.min(selectedCommentarySegment, Math.max(0, (daf.segments || []).length - 1))
   const associated = entries.filter(c => c.segmentIndex === selected && allowed(c))
   const unmatched = entries.filter(c => c.segmentIndex < 0 && allowed(c))
+  const mobile = window.matchMedia('(max-width: 800px)').matches
+  const savedChoice = localStorage.getItem('talmudCommentaryMode') || 'auto'
+  const choice = mobile && savedChoice === 'side' ? 'auto' : savedChoice
   const controls = `<div class="commentModeBar">
     <label for="commentModeSelect">Affichage :</label>
     <select id="commentModeSelect" aria-label="Affichage des commentaires">
-      <option value="auto" ${(!localStorage.getItem('talmudCommentaryMode') || localStorage.getItem('talmudCommentaryMode') === 'auto') ? 'selected' : ''}>Automatique</option>
-      <option value="side" ${localStorage.getItem('talmudCommentaryMode') === 'side' ? 'selected' : ''}>Colonne droite</option>
-      <option value="inline" ${localStorage.getItem('talmudCommentaryMode') === 'inline' ? 'selected' : ''}>Sous le texte</option>
+      <option value="auto" ${choice === 'auto' ? 'selected' : ''}>Automatique</option>
+      <option value="side" ${choice === 'side' ? 'selected' : ''} ${mobile ? 'disabled' : ''}>Colonne droite</option>
+      <option value="inline" ${choice === 'inline' ? 'selected' : ''}>Sous le texte</option>
     </select>
   </div>`
   const inline = document.querySelectorAll('#segments .syncedInlineComments')
@@ -240,16 +258,21 @@ function renderSyncedCommentaries() {
   document.querySelectorAll('#segments .segment').forEach((el, i) => {
     el.classList.toggle('syncedSelected', mode === 'side' && i === selected)
   })
+  const otherComments = unmatched.length ? `<details class="mefarshemDetails">
+    <summary class="mefarshemSummary">Autres commentaires du daf (${unmatched.length}) — correspondance à vérifier</summary>
+    <div class="mefarshemBody">${unmatched.map(commentaryCard).join('')}</div>
+  </details>` : ''
+  const inlineControls = document.querySelector('#inlineCommentaryControls')
+  const inlineUnmatched = document.querySelector('#unmatchedInlineComments')
+  if (inlineControls) inlineControls.innerHTML = mode === 'inline' && entries.length ? controls : ''
+  if (inlineUnmatched) inlineUnmatched.innerHTML = mode === 'inline' ? otherComments : ''
   box.style.display = 'block'
-  box.innerHTML = controls + (mode === 'side'
+  box.innerHTML = (mode === 'side' ? controls : '') + (mode === 'side'
     ? `<p class="syncedHint">Passage ${selected + 1} — cliquez sur un passage de la Guemara pour voir ses commentaires.</p>
        ${associated.length ? associated.map(commentaryCard).join('') : '<p>Aucun commentaire associé avec certitude à ce passage.</p>'}`
     : '<p>Les commentaires sont affichés sous les passages correspondants.</p>')
-    + (unmatched.length ? `<details class="mefarshemDetails">
-      <summary class="mefarshemSummary">Autres commentaires du daf (${unmatched.length}) — correspondance à vérifier</summary>
-      <div class="mefarshemBody">${unmatched.map(commentaryCard).join('')}</div>
-    </details>` : '')
-  box.querySelector('#commentModeSelect')?.addEventListener('change', e => {
+    + (mode === 'side' ? otherComments : '')
+  document.querySelector('#commentModeSelect')?.addEventListener('change', e => {
     localStorage.setItem('talmudCommentaryMode', e.target.value)
     renderSyncedCommentaries()
   })
@@ -771,6 +794,7 @@ export function renderDaf(daf) {
   renderDafScan(currentFile, daf, title)
 
   document.querySelector('#segments').innerHTML = `
+    <div id="inlineCommentaryControls"></div>
     ${(data.segments || []).map((seg, index) => {
       return `
       <article class="segment" data-segment-index="${index}" tabindex="0">
@@ -800,6 +824,7 @@ export function renderDaf(daf) {
       `
     }).join('')}
 
+    <section id="unmatchedInlineComments" aria-label="Autres commentaires du daf"></section>
     <div class="bottomNav">
       ${prev ? `<button id="prevDafBtn">← Daf précédent (${escapeHtml(prev)})</button>` : ''}
       ${next ? `<button id="nextDafBtn">Daf suivant (${escapeHtml(next)}) →</button>` : ''}
